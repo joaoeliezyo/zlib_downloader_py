@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import threading
+import time
 from dataclasses import dataclass
 import tkinter as tk
 from pathlib import Path
@@ -13,12 +14,13 @@ from urllib.parse import urlparse
 PROJECT_DIR = Path(__file__).resolve().parent
 os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(PROJECT_DIR / ".playwright-browsers")
 
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Download, Locator, Page, sync_playwright
 
 
 DOWNLOAD_BUTTON_SELECTOR = ".btn.btn-default.dlButton.addDownloadedBook"
 DOWNLOAD_LIMIT_SELECTOR = "section.download-limits-error"
 MAX_ATTEMPTS = 3
+DOWNLOAD_TIMEOUT_SECONDS = 60
 PROGRESS_VERSION = 1
 QUEUE_STATUSES = {
     "pending": "Pendente",
@@ -46,8 +48,47 @@ def parse_links(text: str) -> list[str]:
     return links
 
 
-def has_download_limit(page: Page) -> bool:
+def wait_for_download_result(page: Page) -> bool:
+    page.wait_for_function(
+        """([limitSelector, buttonSelector]) => {
+            if (document.querySelector(limitSelector) !== null) {
+                return true;
+            }
+            return Array.from(document.querySelectorAll(buttonSelector)).some(
+                button => button.getClientRects().length > 0
+            );
+        }""",
+        arg=[DOWNLOAD_LIMIT_SELECTOR, DOWNLOAD_BUTTON_SELECTOR],
+        timeout=30_000,
+    )
     return page.locator(DOWNLOAD_LIMIT_SELECTOR).count() > 0
+
+
+def click_and_wait_for_download_or_limit(
+    page: Page,
+    button: Locator,
+    stop_event: threading.Event,
+) -> tuple[Download | None, bool]:
+    downloads: list[Download] = []
+
+    def capture_download(download: Download) -> None:
+        downloads.append(download)
+
+    page.on("download", capture_download)
+    try:
+        button.click()
+        deadline = time.monotonic() + DOWNLOAD_TIMEOUT_SECONDS
+        while not downloads and not stop_event.is_set():
+            if page.locator(DOWNLOAD_LIMIT_SELECTOR).count() > 0:
+                return None, True
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Tempo esgotado aguardando o download.")
+            page.wait_for_timeout(100)
+        if downloads:
+            return downloads[0], False
+        return None, False
+    finally:
+        page.remove_listener("download", capture_download)
 
 
 def parse_progress(data: object) -> tuple[list[QueueItem], str]:
@@ -335,7 +376,7 @@ class BookDownloaderApp:
                         )
                         try:
                             page.goto(link, wait_until="domcontentloaded", timeout=60_000)
-                            if has_download_limit(page):
+                            if wait_for_download_result(page):
                                 self.messages.put(
                                     ("item_status", (queue_index, "limit_reached"))
                                 )
@@ -352,9 +393,27 @@ class BookDownloaderApp:
                                 break
                             button = page.locator(DOWNLOAD_BUTTON_SELECTOR).first
                             button.wait_for(state="visible", timeout=30_000)
-                            with page.expect_download(timeout=60_000) as download_info:
-                                button.click()
-                            download = download_info.value
+                            download, limit_reached = click_and_wait_for_download_or_limit(
+                                page, button, self.stop_event
+                            )
+                            if limit_reached:
+                                self.messages.put(
+                                    ("item_status", (queue_index, "limit_reached"))
+                                )
+                                self.messages.put(
+                                    (
+                                        "status",
+                                        f"Limite diário atingido no livro "
+                                        f"{queue_index + 1}/{queue_size}. "
+                                        "A fila foi pausada; salve o progresso e "
+                                        "continue quando o limite for renovado.",
+                                    )
+                                )
+                                break
+                            if self.stop_event.is_set():
+                                break
+                            if download is None:
+                                raise RuntimeError("O clique não iniciou um download.")
                             file_path = self.unique_download_path(
                                 destination, download.suggested_filename
                             )

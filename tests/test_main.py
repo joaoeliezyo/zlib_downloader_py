@@ -1,7 +1,13 @@
+import threading
 import unittest
 from unittest.mock import Mock
 
-from main import has_download_limit, parse_links, parse_progress
+from main import (
+    click_and_wait_for_download_or_limit,
+    parse_links,
+    parse_progress,
+    wait_for_download_result,
+)
 
 
 class ParseLinksTests(unittest.TestCase):
@@ -45,13 +51,49 @@ class DownloadLimitTests(unittest.TestCase):
         page = Mock()
         page.locator.return_value.count.return_value = 1
 
-        self.assertTrue(has_download_limit(page))
+        self.assertTrue(wait_for_download_result(page))
+        page.wait_for_function.assert_called_once()
 
     def test_returns_false_when_the_limit_section_is_absent(self):
         page = Mock()
         page.locator.return_value.count.return_value = 0
 
-        self.assertFalse(has_download_limit(page))
+        self.assertFalse(wait_for_download_result(page))
+        page.wait_for_function.assert_called_once()
+
+    def test_detects_limit_page_after_download_button_click(self):
+        page = Mock()
+        events = []
+        page.locator.return_value.count.side_effect = lambda: events.append("check") or 1
+        button = Mock()
+        button.click.side_effect = lambda: events.append("click")
+
+        download, limit_reached = click_and_wait_for_download_or_limit(
+            page, button, threading.Event()
+        )
+
+        self.assertIsNone(download)
+        self.assertTrue(limit_reached)
+        button.click.assert_called_once()
+        self.assertEqual(events, ["click", "check"])
+        page.remove_listener.assert_called_once()
+
+    def test_returns_download_event_after_button_click(self):
+        page = Mock()
+        button = Mock()
+        download_event = Mock()
+        listeners = {}
+        page.on.side_effect = lambda name, listener: listeners.update({name: listener})
+        button.click.side_effect = lambda: listeners["download"](download_event)
+
+        download, limit_reached = click_and_wait_for_download_or_limit(
+            page, button, threading.Event()
+        )
+
+        self.assertIs(download, download_event)
+        self.assertFalse(limit_reached)
+        page.locator.assert_not_called()
+        page.remove_listener.assert_called_once()
 
 
 if __name__ == "__main__":
