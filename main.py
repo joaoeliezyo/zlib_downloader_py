@@ -1,30 +1,80 @@
 from __future__ import annotations
 
+import json
 import queue
 import threading
+from dataclasses import dataclass
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlparse
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Page, sync_playwright
 
 
 DOWNLOAD_BUTTON_SELECTOR = ".btn.btn-default.dlButton.addDownloadedBook"
-MAX_LINKS = 10
+DOWNLOAD_LIMIT_SELECTOR = "section.download-limits-error"
 MAX_ATTEMPTS = 3
+PROGRESS_VERSION = 1
+QUEUE_STATUSES = {
+    "pending": "Pendente",
+    "downloading": "Baixando",
+    "success": "Sucesso",
+    "failed": "Falhou",
+    "limit_reached": "Limite diário atingido",
+    "interrupted": "Interrompido",
+}
+
+
+@dataclass
+class QueueItem:
+    url: str
+    status: str = "pending"
 
 
 def parse_links(text: str) -> list[str]:
     links = [line.strip() for line in text.splitlines() if line.strip()]
     if not links:
         raise ValueError("Informe pelo menos um link.")
-    if len(links) > MAX_LINKS:
-        raise ValueError("Informe no máximo 10 links, um por linha.")
     for link in links:
         if urlparse(link).scheme not in {"http", "https"} or not urlparse(link).netloc:
             raise ValueError(f"Link inválido: {link}")
     return links
+
+
+def has_download_limit(page: Page) -> bool:
+    return page.locator(DOWNLOAD_LIMIT_SELECTOR).count() > 0
+
+
+def parse_progress(data: object) -> tuple[list[QueueItem], str]:
+    if not isinstance(data, dict) or data.get("version") != PROGRESS_VERSION:
+        raise ValueError("Arquivo de progresso inválido ou não suportado.")
+
+    raw_items = data.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        raise ValueError("O arquivo de progresso não contém uma fila válida.")
+
+    items: list[QueueItem] = []
+    for raw_item in raw_items:
+        if not isinstance(raw_item, dict):
+            raise ValueError("O arquivo de progresso contém um item inválido.")
+        url = raw_item.get("url")
+        status = raw_item.get("status")
+        if not isinstance(url, str) or not isinstance(status, str):
+            raise ValueError("O arquivo de progresso contém um item inválido.")
+        if status not in QUEUE_STATUSES:
+            raise ValueError(f"Status inválido no arquivo de progresso: {status}")
+        normalized_url = parse_links(url)
+        if len(normalized_url) != 1:
+            raise ValueError("O arquivo de progresso contém uma URL inválida.")
+        if status == "downloading":
+            status = "interrupted"
+        items.append(QueueItem(normalized_url[0], status))
+
+    download_dir = data.get("download_dir")
+    if not isinstance(download_dir, str) or not download_dir.strip():
+        raise ValueError("O arquivo de progresso não contém uma pasta de destino válida.")
+    return items, download_dir
 
 
 class BookDownloaderApp:
@@ -37,6 +87,7 @@ class BookDownloaderApp:
         self.stop_event = threading.Event()
         self.wait_for_login: threading.Event | None = None
         self.is_running = False
+        self.queue_items: list[QueueItem] = []
 
         default_download_dir = Path.home() / "Downloads" / "BookDownloader"
         self.download_dir = tk.StringVar(value=str(default_download_dir))
@@ -51,7 +102,7 @@ class BookDownloaderApp:
             container,
             text=(
                 "Esta ferramenta baixa livros em fila a partir de uma página web "
-                "à qual você tem acesso. Cole até 10 links, um por linha. "
+                "à qual você tem acesso. Cole quantos links quiser, um por linha. "
                 "Os downloads são feitos sequencialmente."
             ),
             wraplength=570,
@@ -73,23 +124,31 @@ class BookDownloaderApp:
         )
         self.browse_button.pack(side="right")
 
+        actions = ttk.Frame(container)
+        actions.pack(fill="x", pady=(0, 10))
         self.start_button = ttk.Button(
-            container, text="Iniciar downloads", command=self.start_downloads
+            actions, text="Iniciar downloads", command=self.start_downloads
         )
-        self.start_button.pack(anchor="w")
+        self.start_button.pack(side="left")
+        self.save_progress_button = ttk.Button(
+            actions, text="Salvar progresso", command=self.save_progress
+        )
+        self.save_progress_button.pack(side="left", padx=(8, 0))
+        self.continue_button = ttk.Button(
+            actions, text="Continuar", command=self.continue_progress
+        )
+        self.continue_button.pack(side="left", padx=(8, 0))
 
-        ttk.Label(container, text="Links que falharam após 3 tentativas:").pack(
-            anchor="w", pady=(14, 4)
+        ttk.Label(container, text="Fila de downloads:").pack(anchor="w", pady=(4, 4))
+        queue_frame = ttk.Frame(container)
+        queue_frame.pack(fill="both", expand=True)
+        self.queue_list = tk.Listbox(queue_frame, height=10)
+        queue_scrollbar = ttk.Scrollbar(
+            queue_frame, orient="vertical", command=self.queue_list.yview
         )
-        failed_frame = ttk.Frame(container)
-        failed_frame.pack(fill="both", expand=True)
-        self.failed_links = tk.Listbox(failed_frame, height=6)
-        failed_scrollbar = ttk.Scrollbar(
-            failed_frame, orient="vertical", command=self.failed_links.yview
-        )
-        self.failed_links.configure(yscrollcommand=failed_scrollbar.set)
-        self.failed_links.pack(side="left", fill="both", expand=True)
-        failed_scrollbar.pack(side="right", fill="y")
+        self.queue_list.configure(yscrollcommand=queue_scrollbar.set)
+        self.queue_list.pack(side="left", fill="both", expand=True)
+        queue_scrollbar.pack(side="right", fill="y")
 
         self.status = tk.StringVar(value="Pronto.")
         ttk.Label(container, textvariable=self.status, wraplength=570).pack(
@@ -111,25 +170,117 @@ class BookDownloaderApp:
             return
         try:
             links = parse_links(self.links_text.get("1.0", "end"))
-            destination = Path(self.download_dir.get()).expanduser()
-            destination.mkdir(parents=True, exist_ok=True)
-        except (ValueError, OSError) as exc:
+        except ValueError as exc:
             messagebox.showerror("Não foi possível iniciar", str(exc))
             return
 
-        self.failed_links.delete(0, "end")
+        self.queue_items = [QueueItem(link) for link in links]
+        self.refresh_queue()
+        self.start_queue()
+
+    def start_queue(self) -> None:
+        if self.is_running:
+            return
+        pending = [
+            (index, item.url)
+            for index, item in enumerate(self.queue_items)
+            if item.status != "success"
+        ]
+        if not pending:
+            self.status.set("A fila já foi concluída.")
+            return
+        try:
+            destination = Path(self.download_dir.get()).expanduser()
+            destination.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            messagebox.showerror("Não foi possível iniciar", str(exc))
+            return
+
+        for index, _ in pending:
+            self.set_item_status(index, "pending")
         self.stop_event.clear()
         self.is_running = True
         self.start_button.configure(state="disabled")
         self.browse_button.configure(state="disabled")
+        self.continue_button.configure(state="disabled")
         self.status.set("Abrindo navegador...")
         threading.Thread(
             target=self.download_queue,
-            args=(links, destination),
+            args=(pending, len(self.queue_items), destination),
             daemon=True,
         ).start()
 
-    def download_queue(self, links: list[str], destination: Path) -> None:
+    def save_progress(self) -> None:
+        if not self.queue_items:
+            messagebox.showinfo("Salvar progresso", "Ainda não há uma fila para salvar.")
+            return
+        selected = filedialog.asksaveasfilename(
+            title="Salvar progresso",
+            defaultextension=".json",
+            filetypes=[("Arquivo de progresso", "*.json"), ("Todos os arquivos", "*.*")],
+            initialfile="book_downloader_progress.json",
+        )
+        if not selected:
+            return
+        data = {
+            "version": PROGRESS_VERSION,
+            "download_dir": self.download_dir.get(),
+            "items": [
+                {"url": item.url, "status": item.status} for item in self.queue_items
+            ],
+        }
+        try:
+            Path(selected).write_text(
+                json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except OSError as exc:
+            messagebox.showerror("Não foi possível salvar", str(exc))
+            return
+        self.status.set(f"Progresso salvo em {selected}")
+
+    def continue_progress(self) -> None:
+        if self.is_running:
+            return
+        selected = filedialog.askopenfilename(
+            title="Abrir progresso salvo",
+            filetypes=[("Arquivo de progresso", "*.json"), ("Todos os arquivos", "*.*")],
+        )
+        if not selected:
+            return
+        try:
+            data = json.loads(Path(selected).read_text(encoding="utf-8"))
+            items, download_dir = parse_progress(data)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            messagebox.showerror("Não foi possível restaurar o progresso", str(exc))
+            return
+
+        self.queue_items = items
+        self.download_dir.set(download_dir)
+        self.links_text.delete("1.0", "end")
+        self.links_text.insert("1.0", "\n".join(item.url for item in items))
+        self.refresh_queue()
+        self.start_queue()
+
+    def refresh_queue(self) -> None:
+        self.queue_list.delete(0, "end")
+        for item in self.queue_items:
+            self.queue_list.insert("end", self.format_queue_item(item))
+
+    @staticmethod
+    def format_queue_item(item: QueueItem) -> str:
+        return f"{QUEUE_STATUSES[item.status]} — {item.url}"
+
+    def set_item_status(self, index: int, status: str) -> None:
+        self.queue_items[index].status = status
+        self.queue_list.delete(index)
+        self.queue_list.insert(index, self.format_queue_item(self.queue_items[index]))
+
+    def download_queue(
+        self,
+        pending: list[tuple[int, str]],
+        queue_size: int,
+        destination: Path,
+    ) -> None:
         try:
             profile_dir = Path.home() / ".book_downloader" / "browser_profile"
             profile_dir.mkdir(parents=True, exist_ok=True)
@@ -141,7 +292,7 @@ class BookDownloaderApp:
                 )
                 page = context.pages[0] if context.pages else context.new_page()
                 try:
-                    page.goto(links[0], wait_until="domcontentloaded", timeout=60_000)
+                    page.goto(pending[0][1], wait_until="domcontentloaded", timeout=60_000)
                 except Exception as exc:
                     self.messages.put(
                         (
@@ -160,22 +311,41 @@ class BookDownloaderApp:
                         return
                 self.wait_for_login = None
 
-                failed: list[str] = []
-                for index, link in enumerate(links, start=1):
+                failed_count = 0
+                limit_reached = False
+                for position, (queue_index, link) in enumerate(pending, start=1):
                     if self.stop_event.is_set():
                         break
                     succeeded = False
+                    self.messages.put(("item_status", (queue_index, "downloading")))
                     for attempt in range(1, MAX_ATTEMPTS + 1):
                         if self.stop_event.is_set():
                             break
                         self.messages.put(
                             (
                                 "status",
-                                f"Livro {index}/{len(links)} — tentativa {attempt}/{MAX_ATTEMPTS}",
+                                f"Livro {position}/{len(pending)} "
+                                f"(fila {queue_index + 1}/{queue_size}) — "
+                                f"tentativa {attempt}/{MAX_ATTEMPTS}",
                             )
                         )
                         try:
                             page.goto(link, wait_until="domcontentloaded", timeout=60_000)
+                            if has_download_limit(page):
+                                self.messages.put(
+                                    ("item_status", (queue_index, "limit_reached"))
+                                )
+                                self.messages.put(
+                                    (
+                                        "status",
+                                        f"Limite diário atingido no livro "
+                                        f"{queue_index + 1}/{queue_size}. "
+                                        "A fila foi pausada; salve o progresso e "
+                                        "continue quando o limite for renovado.",
+                                    )
+                                )
+                                limit_reached = True
+                                break
                             button = page.locator(DOWNLOAD_BUTTON_SELECTOR).first
                             button.wait_for(state="visible", timeout=30_000)
                             with page.expect_download(timeout=60_000) as download_info:
@@ -185,7 +355,10 @@ class BookDownloaderApp:
                                 destination, download.suggested_filename
                             )
                             download.save_as(str(file_path))
-                            self.messages.put(("status", f"Baixado: {file_path.name}"))
+                            self.messages.put(("item_status", (queue_index, "success")))
+                            self.messages.put(
+                                ("status", f"Baixado: {file_path.name}")
+                            )
                             succeeded = True
                             break
                         except Exception as exc:
@@ -195,14 +368,23 @@ class BookDownloaderApp:
                                     f"Falha na tentativa {attempt}/{MAX_ATTEMPTS}: {exc}",
                                 )
                             )
+                    if limit_reached:
+                        break
                     if not succeeded and not self.stop_event.is_set():
-                        failed.append(link)
-                        self.messages.put(("failed", link))
-                context.close()
+                        failed_count += 1
+                        self.messages.put(("item_status", (queue_index, "failed")))
+                    elif not succeeded and self.stop_event.is_set():
+                        self.messages.put(("item_status", (queue_index, "interrupted")))
                 if self.stop_event.is_set():
-                    self.messages.put(("done", "Downloads interrompidos."))
+                    completion_message = "Downloads interrompidos."
+                elif limit_reached:
+                    completion_message = "Fila pausada por limite diário."
                 else:
-                    self.messages.put(("done", f"Fila concluída. {len(failed)} link(s) falharam."))
+                    completion_message = (
+                        f"Fila concluída. {failed_count} link(s) falharam."
+                    )
+                context.close()
+                self.messages.put(("done", completion_message))
         except Exception as exc:
             self.messages.put(("fatal", str(exc)))
 
@@ -238,13 +420,22 @@ class BookDownloaderApp:
                         login_ready.set()
                 elif kind == "status":
                     self.status.set(str(payload))
-                elif kind == "failed":
-                    self.failed_links.insert("end", str(payload))
+                elif kind == "item_status":
+                    if isinstance(payload, tuple) and len(payload) == 2:
+                        index, item_status = payload
+                        if (
+                            isinstance(index, int)
+                            and isinstance(item_status, str)
+                            and 0 <= index < len(self.queue_items)
+                            and item_status in QUEUE_STATUSES
+                        ):
+                            self.set_item_status(index, item_status)
                 elif kind in {"done", "fatal"}:
                     self.status.set(str(payload))
                     self.is_running = False
                     self.start_button.configure(state="normal")
                     self.browse_button.configure(state="normal")
+                    self.continue_button.configure(state="normal")
                     if kind == "fatal":
                         messagebox.showerror("Erro", str(payload))
         except queue.Empty:
