@@ -24,11 +24,19 @@ DOWNLOAD_TIMEOUT_SECONDS = 60
 PROGRESS_VERSION = 1
 QUEUE_STATUSES = {
     "pending": "Pendente",
-    "downloading": "Baixando",
+    "downloading": "Em progresso",
     "success": "Sucesso",
-    "failed": "Falhou",
-    "limit_reached": "Limite diário atingido",
+    "failed": "Falha",
+    "limit_reached": "Limite atingido",
     "interrupted": "Interrompido",
+}
+QUEUE_STATUS_MARKERS = {
+    "pending": "⚪",
+    "downloading": "🔵",
+    "success": "🟢",
+    "failed": "🔴",
+    "limit_reached": "⚫",
+    "interrupted": "🟠",
 }
 
 
@@ -126,7 +134,7 @@ class BookDownloaderApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Book Downloader")
-        self.root.minsize(620, 560)
+        self.root.minsize(760, 620)
 
         self.messages: queue.Queue[tuple[str, object]] = queue.Queue()
         self.stop_event = threading.Event()
@@ -140,9 +148,9 @@ class BookDownloaderApp:
         container = ttk.Frame(root, padding=16)
         container.pack(fill="both", expand=True)
 
-        ttk.Label(container, text="Book Downloader", font=("TkDefaultFont", 18, "bold")).pack(
-            anchor="w"
-        )
+        ttk.Label(
+            container, text="Book Downloader", font=("Segoe UI", 18, "bold")
+        ).pack(anchor="w")
         ttk.Label(
             container,
             text=(
@@ -150,7 +158,7 @@ class BookDownloaderApp:
                 "à qual você tem acesso. Cole quantos links quiser, um por linha. "
                 "Os downloads são feitos sequencialmente."
             ),
-            wraplength=570,
+            wraplength=720,
             justify="left",
         ).pack(anchor="w", pady=(8, 12))
 
@@ -184,19 +192,73 @@ class BookDownloaderApp:
         )
         self.continue_button.pack(side="left", padx=(8, 0))
 
-        ttk.Label(container, text="Fila de downloads:").pack(anchor="w", pady=(4, 4))
+        ttk.Label(
+            container, text="Fila de downloads", font=("Segoe UI", 11, "bold")
+        ).pack(anchor="w", pady=(4, 8))
         queue_frame = ttk.Frame(container)
         queue_frame.pack(fill="both", expand=True)
-        self.queue_list = tk.Listbox(queue_frame, height=10)
-        queue_scrollbar = ttk.Scrollbar(
-            queue_frame, orient="vertical", command=self.queue_list.yview
+
+        style = ttk.Style(self.root)
+        style.configure(
+            "Downloads.Treeview",
+            background="#ffffff",
+            fieldbackground="#ffffff",
+            foreground="#1f2937",
+            rowheight=36,
+            borderwidth=0,
+            font=("Segoe UI", 9),
         )
-        self.queue_list.configure(yscrollcommand=queue_scrollbar.set)
-        self.queue_list.pack(side="left", fill="both", expand=True)
-        queue_scrollbar.pack(side="right", fill="y")
+        style.configure(
+            "Downloads.Treeview.Heading",
+            background="#f3f6fa",
+            foreground="#526174",
+            font=("Segoe UI", 9, "bold"),
+            padding=(10, 9),
+            relief="flat",
+        )
+        style.map(
+            "Downloads.Treeview",
+            background=[("selected", "#e7efff")],
+            foreground=[("selected", "#1d4ed8")],
+        )
+
+        self.queue_table = ttk.Treeview(
+            queue_frame,
+            columns=("status", "url"),
+            show="headings",
+            selectmode="browse",
+            style="Downloads.Treeview",
+        )
+        self.queue_table.heading("status", text="STATUS", anchor="w")
+        self.queue_table.heading("url", text="LINK DO LIVRO", anchor="w")
+        self.queue_table.column("status", width=190, minwidth=170, stretch=False)
+        self.queue_table.column("url", width=620, minwidth=280, stretch=True)
+
+        queue_scrollbar = ttk.Scrollbar(
+            queue_frame, orient="vertical", command=self.queue_table.yview
+        )
+        queue_x_scrollbar = ttk.Scrollbar(
+            queue_frame, orient="horizontal", command=self.queue_table.xview
+        )
+        self.queue_table.configure(
+            yscrollcommand=queue_scrollbar.set,
+            xscrollcommand=queue_x_scrollbar.set,
+        )
+        self.queue_table.grid(row=0, column=0, sticky="nsew")
+        queue_scrollbar.grid(row=0, column=1, sticky="ns")
+        queue_x_scrollbar.grid(row=1, column=0, sticky="ew")
+        queue_frame.rowconfigure(0, weight=1)
+        queue_frame.columnconfigure(0, weight=1)
+
+        self.queue_table.tag_configure("status-pending", background="#f8fafc")
+        self.queue_table.tag_configure("status-downloading", background="#eff6ff")
+        self.queue_table.tag_configure("status-success", background="#f0fdf4")
+        self.queue_table.tag_configure("status-failed", background="#fef2f2")
+        self.queue_table.tag_configure("status-limit_reached", background="#f3f4f6")
+        self.queue_table.tag_configure("status-interrupted", background="#fff7ed")
 
         self.status = tk.StringVar(value="Pronto.")
-        ttk.Label(container, textvariable=self.status, wraplength=570).pack(
+        ttk.Label(container, textvariable=self.status, wraplength=720).pack(
             anchor="w", pady=(8, 0)
         )
 
@@ -307,18 +369,30 @@ class BookDownloaderApp:
         self.start_queue()
 
     def refresh_queue(self) -> None:
-        self.queue_list.delete(0, "end")
-        for item in self.queue_items:
-            self.queue_list.insert("end", self.format_queue_item(item))
-
-    @staticmethod
-    def format_queue_item(item: QueueItem) -> str:
-        return f"{QUEUE_STATUSES[item.status]} — {item.url}"
+        for item_id in self.queue_table.get_children():
+            self.queue_table.delete(item_id)
+        for index, item in enumerate(self.queue_items):
+            self.queue_table.insert(
+                "",
+                "end",
+                iid=f"queue-{index}",
+                values=(
+                    f"{QUEUE_STATUS_MARKERS[item.status]}  {QUEUE_STATUSES[item.status]}",
+                    item.url,
+                ),
+                tags=(f"status-{item.status}",),
+            )
 
     def set_item_status(self, index: int, status: str) -> None:
         self.queue_items[index].status = status
-        self.queue_list.delete(index)
-        self.queue_list.insert(index, self.format_queue_item(self.queue_items[index]))
+        self.queue_table.item(
+            f"queue-{index}",
+            values=(
+                f"{QUEUE_STATUS_MARKERS[status]}  {QUEUE_STATUSES[status]}",
+                self.queue_items[index].url,
+            ),
+            tags=(f"status-{status}",),
+        )
 
     def download_queue(
         self,
