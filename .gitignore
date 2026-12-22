@@ -9,6 +9,7 @@ ENV/
 
 # Local browser profile and downloaded books
 .book_downloader/
+.playwright-browsers/
 Downloads/
 
 # Editor and OS files

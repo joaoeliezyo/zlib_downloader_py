@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import threading
 from dataclasses import dataclass
@@ -8,6 +9,9 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlparse
+
+PROJECT_DIR = Path(__file__).resolve().parent
+os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(PROJECT_DIR / ".playwright-browsers")
 
 from playwright.sync_api import Page, sync_playwright
 
@@ -282,7 +286,7 @@ class BookDownloaderApp:
         destination: Path,
     ) -> None:
         try:
-            profile_dir = Path.home() / ".book_downloader" / "browser_profile"
+            profile_dir = PROJECT_DIR / ".book_downloader" / "browser_profile"
             profile_dir.mkdir(parents=True, exist_ok=True)
             with sync_playwright() as playwright:
                 context = playwright.chromium.launch_persistent_context(
