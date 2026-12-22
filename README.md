@@ -2,6 +2,8 @@
 
 Aplicativo gráfico em Python para baixar sequencialmente livros do Zlib usando os links fornecidos e o botão de download da página.
 
+![Interface do Zlib Book Downloader](screenshots/screenshot_01.png)
+
 ## Requisitos
 
 - Python 3.10 ou superior
