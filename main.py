@@ -133,7 +133,9 @@ def parse_progress(data: object) -> tuple[list[QueueItem], str]:
 class BookDownloaderApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Book Downloader")
+        self.root.title("Zlib Book Downloader")
+        self.app_icon = tk.PhotoImage(file=str(PROJECT_DIR / "assets" / "zlib.png"))
+        self.root.iconphoto(True, self.app_icon)
         self.root.minsize(760, 620)
 
         self.messages: queue.Queue[tuple[str, object]] = queue.Queue()
@@ -149,14 +151,13 @@ class BookDownloaderApp:
         container.pack(fill="both", expand=True)
 
         ttk.Label(
-            container, text="Book Downloader", font=("Segoe UI", 18, "bold")
+            container, text="Zlib Book Downloader", font=("Segoe UI", 18, "bold")
         ).pack(anchor="w")
         ttk.Label(
             container,
             text=(
-                "Esta ferramenta baixa livros em fila a partir de uma página web "
-                "à qual você tem acesso. Cole quantos links quiser, um por linha. "
-                "Os downloads são feitos sequencialmente."
+                "Esta ferramenta serve para baixar livros do Zlib. Cole quantos "
+                "links quiser, um por linha. Os downloads são feitos sequencialmente."
             ),
             wraplength=720,
             justify="left",

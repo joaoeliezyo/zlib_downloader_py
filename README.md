@@ -1,6 +1,6 @@
-# Book Downloader
+# Zlib Book Downloader
 
-Aplicativo gráfico em Python para baixar sequencialmente livros usando os links fornecidos e o botão de download da página.
+Aplicativo gráfico em Python para baixar sequencialmente livros do Zlib usando os links fornecidos e o botão de download da página.
 
 ## Requisitos
 
@@ -36,4 +36,4 @@ No VS Code, se o interpretador não for selecionado automaticamente, use **Pytho
 
 Cole quantas URLs HTTP(S) quiser, uma por linha, e escolha uma pasta de destino. O navegador abre no primeiro link; faça login nele, se necessário, e confirme a janela para iniciar a fila. Os arquivos são salvos na pasta selecionada; um nome já existente recebe um sufixo numérico. Cada link é tentado até três vezes. A fila mostra o estado de cada link e para automaticamente se detectar a seção `section.download-limits-error`.
 
-Use **Salvar progresso** para guardar em um arquivo JSON a fila, o estado de cada link e a pasta de destino. **Continuar** solicita um arquivo salvo e retoma os links ainda não concluídos, sem repetir os que tiveram sucesso. Se o limite diário for atingido, salve o progresso e use **Continuar** depois que o limite for renovado. O aplicativo aguarda o início do download e salva o arquivo antes de passar ao próximo link. Use-o apenas em páginas e para conteúdo aos quais você tem autorização de acesso e download.
+Use **Salvar progresso** para guardar em um arquivo JSON a fila, o estado de cada link e a pasta de destino. **Continuar** solicita um arquivo salvo e retoma os links ainda não concluídos, sem repetir os que tiveram sucesso. Se o limite diário for atingido, salve o progresso e use **Continuar** depois que o limite for renovado. O aplicativo aguarda o início do download e salva o arquivo antes de passar ao próximo link.
